@@ -1,0 +1,56 @@
+{
+  "name": "ferrite-smoke-suite",
+  "model": "ferrite-synthetic-tiny",
+  "trials": 1,
+  "cases": [
+    {
+      "id": "basic_completion",
+      "description": "Verifies non-empty completion with deterministic tool replay",
+      "system_prompt": "You are a concise systems assistant.",
+      "prompt": "Summarize status.",
+      "max_tokens": 8,
+      "temperature": 0.0,
+      "scripted_tool_calls": [
+        {
+          "id": "tc1",
+          "name": "kv_lookup",
+          "arguments": { "key": "slo.ttft_ms" }
+        },
+        {
+          "id": "tc2",
+          "name": "calculator",
+          "arguments": { "op": "mul", "a": 6, "b": 7 }
+        }
+      ],
+      "graders": [
+        { "type": "non_empty" },
+        { "type": "tool_call_sequence", "expected_tools": ["kv_lookup", "calculator"], "strict_order": true },
+        { "type": "latency_budget", "max_ms": 5000.0 }
+      ]
+    },
+    {
+      "id": "constrained_json",
+      "description": "Verifies ferrite-llm grammar-constrained JSON Schema output",
+      "prompt": "Return status object.",
+      "max_tokens": 32,
+      "temperature": 0.0,
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "string", "enum": ["ok"] }
+            },
+            "required": ["status"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "graders": [
+        { "type": "json_valid", "required_keys": ["status"] },
+        { "type": "latency_budget", "max_ms": 5000.0 }
+      ]
+    }
+  ]
+}

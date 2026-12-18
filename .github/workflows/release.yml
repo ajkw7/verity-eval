@@ -1,0 +1,116 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: "Create/update a GitHub Release with attached artifacts"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux
+            archive: tar.gz
+          - os: macos-latest
+            target: macos
+            archive: tar.gz
+          - os: windows-latest
+            target: windows
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Package Unix archive
+        if: runner.os != 'Windows'
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "invalid tag: $TAG" >&2
+            exit 1
+          fi
+          mkdir -p dist-pkg/pkg
+          cp -r dist dist-pkg/pkg/dist
+          cp package.json package-lock.json LICENSE README.md dist-pkg/pkg/
+          cp -r examples dist-pkg/pkg/examples
+          tar -C dist-pkg/pkg -czf "dist-pkg/verity-eval-${TAG}-${TARGET}.tar.gz" .
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ($env:TAG -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "invalid tag: $($env:TAG)"
+          }
+          New-Item -ItemType Directory -Force -Path dist-pkg/pkg | Out-Null
+          Copy-Item -Recurse dist dist-pkg/pkg/dist
+          Copy-Item package.json, package-lock.json, LICENSE, README.md dist-pkg/pkg/
+          Copy-Item -Recurse examples dist-pkg/pkg/examples
+          Compress-Archive -Path dist-pkg/pkg/* -DestinationPath "dist-pkg/verity-eval-$($env:TAG)-$($env:TARGET).zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verity-eval-${{ matrix.target }}
+          path: dist-pkg/verity-eval-${{ inputs.tag }}-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  github-release:
+    name: GitHub Release
+    needs: build
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: true
+          files: artifacts/*

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>verity-eval — Side-by-Side Run Diffs</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --red: #f85149;
+      --amber: #d29922;
+      --blue: #58a6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.45;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--panel);
+      gap: 16px; flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 16px; letter-spacing: 0.02em; }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    select, button {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 10px; border-radius: 6px; font-size: 13px;
+    }
+    button { background: #238636; border-color: #2ea043; cursor: pointer; font-weight: 600; }
+    button:hover { background: #2ea043; }
+    main { padding: 18px 22px; max-width: 1400px; margin: 0 auto; }
+    .banner {
+      padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-weight: 600;
+      border: 1px solid var(--border); display: flex; justify-content: space-between;
+    }
+    .banner.pass { background: rgba(63,185,80,0.12); border-color: var(--green); color: var(--green); }
+    .banner.fail { background: rgba(248,81,73,0.12); border-color: var(--red); color: var(--red); }
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px; margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    }
+    .kpi .label { font-size: 12px; color: var(--muted); }
+    .kpi .val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .kpi .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .filters { display: flex; gap: 8px; margin-bottom: 12px; }
+    .filters button {
+      background: var(--panel); border-color: var(--border); font-weight: 500;
+    }
+    .filters button.active { border-color: var(--blue); color: var(--blue); }
+    .split { display: grid; grid-template-columns: 380px 1fr; gap: 14px; }
+    @media (max-width: 960px) { .split { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    .case-row {
+      padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center; font-size: 13px;
+    }
+    .case-row:hover, .case-row.selected { background: rgba(88,166,255,0.12); }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; text-transform: uppercase;
+    }
+    .badge.regressed, .badge.unchanged_fail { background: rgba(248,81,73,0.18); color: var(--red); }
+    .badge.improved, .badge.unchanged_pass { background: rgba(63,185,80,0.18); color: var(--green); }
+    .badge.added, .badge.removed { background: rgba(210,153,34,0.18); color: var(--amber); }
+    .detail { padding: 14px 16px; }
+    .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+    .box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .w-rem { background: rgba(248,81,73,0.28); text-decoration: line-through; padding: 0 2px; border-radius: 3px; }
+    .w-add { background: rgba(63,185,80,0.28); padding: 0 2px; border-radius: 3px; }
+    .span {
+      border-left: 3px solid var(--blue); padding: 6px 10px; margin: 6px 0;
+      background: var(--bg); font-size: 12px; border-radius: 0 6px 6px 0;
+    }
+    .span.tool { border-left-color: var(--amber); }
+    .pill {
+      display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px;
+      margin-left: 6px; background: rgba(88,166,255,0.18); color: var(--blue);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>verity-eval &mdash; Deterministic LLM / Agent Diff Viewer</h1>
+    <div class="controls">
+      <label>Baseline <select id="baseSel"></select></label>
+      <label>Candidate <select id="candSel"></select></label>
+      <button id="compareBtn">Compare</button>
+    </div>
+  </header>
+  <main>
+    <div id="banner" class="banner" style="display:none"></div>
+    <div id="kpis" class="kpis"></div>
+    <div class="filters">
+      <button data-filter="all" class="active">All</button>
+      <button data-filter="regressed">Regressed</button>
+      <button data-filter="improved">Improved</button>
+      <button data-filter="failed">Failed</button>
+    </div>
+    <div class="split">
+      <div class="panel" id="caseList"></div>
+      <div class="panel detail" id="caseDetail"><span style="color:var(--muted)">Select a run pair to inspect side-by-side diffs and trace waterfalls.</span></div>
+    </div>
+  </main>
+  <script>
+    let currentReport = null;
+    let currentFilter = 'all';
+    let selectedKey = null;
+
+    const fmtPct = x => (x * 100).toFixed(1) + '%';
+    const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+    async function loadRuns() {
+      const res = await fetch('/api/runs');
+      const runs = await res.json();
+      const baseSel = document.getElementById('baseSel');
+      const candSel = document.getElementById('candSel');
+      baseSel.innerHTML = '';
+      candSel.innerHTML = '';
+      for (const r of runs) {
+        const label = `${r.run_id} (${fmtPct(r.pass_rate)}, ${r.mode})`;
+        baseSel.add(new Option(label, r.run_id));
+        candSel.add(new Option(label, r.run_id));
+      }
+      if (runs.length >= 2) {
+        candSel.selectedIndex = 0;
+        baseSel.selectedIndex = 1;
+        await compare();
+      } else if (runs.length === 1) {
+        await compare();
+      }
+    }
+
+    async function compare() {
+      const b = document.getElementById('baseSel').value;
+      const c = document.getElementById('candSel').value;
+      if (!b || !c) return;
+      const res = await fetch(`/api/diff?baseline=${encodeURIComponent(b)}&candidate=${encodeURIComponent(c)}`);
+      currentReport = await res.json();
+      renderSummary();
+      renderList();
+    }
+
+    function renderSummary() {
+      const r = currentReport;
+      const banner = document.getElementById('banner');
+      banner.style.display = 'flex';
+      banner.className = 'banner ' + (r.passed ? 'pass' : 'fail');
+      banner.innerHTML = `<span>GATE ${r.passed ? 'PASS' : 'FAIL'}</span><span>${esc(r.violations.join(' | ') || 'No regressions detected')}</span>`;
+
+      document.getElementById('kpis').innerHTML = `
+        <div class="kpi"><div class="label">Pass Rate</div><div class="val">${fmtPct(r.candidate_pass_rate)}</div><div class="sub">${fmtPct(r.baseline_pass_rate)} → delta ${(r.pass_rate_delta*100).toFixed(1)}% (p=${r.pass_rate_p_value.toFixed(4)})</div></div>
+        <div class="kpi"><div class="label">p95 Latency</div><div class="val">${r.candidate_p95_latency_ms.toFixed(1)} ms</div><div class="sub">baseline ${r.baseline_p95_latency_ms.toFixed(1)} ms (Welch p=${r.latency_p_value.toFixed(4)})</div></div>
+        <div class="kpi"><div class="label">Total Token Cost</div><div class="val">$${r.candidate_total_cost_usd.toFixed(5)}</div><div class="sub">baseline $${r.baseline_total_cost_usd.toFixed(5)}</div></div>
+        <div class="kpi"><div class="label">Cases</div><div class="val" style="color:${r.regressed_count ? 'var(--red)' : 'var(--green)'}">${r.regressed_count} regressed</div><div class="sub">${r.improved_count} improved / ${r.diffs.length} total</div></div>
+      `;
+    }
+
+    function filteredDiffs() {
+      if (!currentReport) return [];
+      return currentReport.diffs.filter(d => {
+        if (currentFilter === 'regressed') return d.status === 'regressed';
+        if (currentFilter === 'improved') return d.status === 'improved';
+        if (currentFilter === 'failed') return d.candidate_passed === false;
+        return true;
+      });
+    }
+
+    function renderList() {
+      const el = document.getElementById('caseList');
+      const items = filteredDiffs();
+      el.innerHTML = items.length ? '' : '<div class="case-row" style="color:var(--muted)">No matching cases</div>';
+      items.forEach(d => {
+        const key = `${d.case_id}#${d.trial_index}`;
+        const row = document.createElement('div');
+        row.className = 'case-row' + (selectedKey === key ? ' selected' : '');
+        row.innerHTML = `<span>${esc(key)}</span><span class="badge ${d.status}">${d.status.replace('_',' ')}</span>`;
+        row.onclick = () => { selectedKey = key; renderList(); renderDetail(d); };
+        el.appendChild(row);
+      });
+      if (items.length && !selectedKey) {
+        selectedKey = `${items[0].case_id}#${items[0].trial_index}`;
+        renderDetail(items[0]);
+      }
+    }
+
+    function renderDetail(d) {
+      const wordHtml = d.word_diff.map(w => {
+        if (w.kind === 'removed') return `<span class="w-rem">${esc(w.text)}</span>`;
+        if (w.kind === 'added') return `<span class="w-add">${esc(w.text)}</span>`;
+        return esc(w.text);
+      }).join(' ');
+      const spans = (d.candidate_result?.trace?.spans || []).map(s => {
+        const isTool = s.kind === 'tool_call';
+        const pill = s.replayed ? '<span class="pill">REPLAYED</span>' : '<span class="pill">LIVE</span>';
+        const label = isTool ? `Tool: ${esc(s.tool_name)}` : `LLM: ${esc(s.model)} (${s.usage?.prompt_tokens||0}+${s.usage?.completion_tokens||0} tok)`;
+        const detail = isTool ? esc(JSON.stringify(s.output)) : esc((s.response_text||'').slice(0, 180));
+        return `<div class="span ${isTool ? 'tool' : ''}"><strong>${label}</strong>${pill} &middot; ${(s.latency_ms||0).toFixed(2)}ms<div style="color:var(--muted);margin-top:3px">${detail}</div></div>`;
+      }).join('');
+      const graders = (d.candidate_result?.grader_outcomes || []).map(g =>
+        `<div class="case-row"><span>${esc(g.name)} &mdash; <span style="color:var(--muted)">${esc(g.reason)}</span></span><span class="badge ${g.passed ? 'unchanged_pass' : 'regressed'}">${g.passed ? 'PASS' : 'FAIL'}</span></div>`
+      ).join('');
+      document.getElementById('caseDetail').innerHTML = `
+        <h3 style="margin-top:0">${esc(d.case_id)} (trial ${d.trial_index}) <span class="badge ${d.status}">${d.status.replace('_',' ')}</span></h3>
+        <div style="font-size:12px;color:var(--muted)">Inline word diff</div>
+        <div class="box" style="margin:6px 0 12px">${wordHtml || '(empty)'}</div>
+        <div class="diff-grid">
+          <div><div style="font-size:12px;color:var(--muted);margin-bottom:4px">Baseline (${(d.baseline_latency_ms||0).toFixed(1)}ms)</div><div class="box">${esc(d.baseline_output)}</div></div>
+          <div><div style="font-size:12px;color:var(--muted);margin-bottom:4px">Candidate (${(d.candidate_latency_ms||0).toFixed(1)}ms)</div><div class="box">${esc(d.candidate_output)}</div></div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin:12px 0 4px">Graders</div>
+        <div class="panel">${graders || '<div class="case-row" style="color:var(--muted)">No graders</div>'}</div>
+        <div style="font-size:12px;color:var(--muted);margin:12px 0 4px">Candidate Trace Waterfall</div>
+        ${spans || '<div style="color:var(--muted)">No spans</div>'}
+      `;
+    }
+
+    document.getElementById('compareBtn').onclick = compare;
+    document.querySelectorAll('.filters button').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentFilter = btn.dataset.filter;
+        renderList();
+      };
+    });
+    loadRuns();
+  </script>
+</body>
+</html>
