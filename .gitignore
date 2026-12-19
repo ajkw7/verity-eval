@@ -1,6 +1,25 @@
+# Node / TypeScript
 node_modules/
 dist/
 dist-test/
-.verity/
-.DS_Store
+coverage/
 *.tsbuildinfo
+npm-debug.log*
+*.log
+
+# Runtime state
+.verity/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local environment
+.env
+.env*.local
