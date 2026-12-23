@@ -33,17 +33,22 @@ function dummyTrace(
     total_latency_ms: lat,
     total_cost_usd: cost,
     usage: defaultTokenUsage(),
-    spans: tools.map((t) => ({
-      span_id: `s-${t}`,
-      latency_ms: 1.0,
-      started_at: new Date().toISOString(),
-      kind: "tool_call" as const,
-      tool_name: t,
-      arguments: {},
-      output: { ok: true },
-      replayed: true,
-      error: null,
-    })),
+    spans: [
+      {
+        span_id: `s-${id}`,
+        latency_ms: 1.0,
+        started_at: new Date().toISOString(),
+        kind: "llm_call",
+        model: "m",
+        messages: [],
+        response_text: output,
+        tool_calls: tools.map((t) => ({ id: `tc-${t}`, name: t, arguments: {} })),
+        usage: defaultTokenUsage(),
+        ttft_ms: null,
+        cost_usd: cost,
+        replayed: true,
+      },
+    ],
     created_at: new Date().toISOString(),
   };
 }
@@ -197,6 +202,161 @@ describe("verity-grade", () => {
 
     const xml = renderJunitXml(rep);
     assert.ok(xml.includes("<failure"));
-    assert.ok(xml.includes('tests="1" failures="1"'));
+    // The regressed case plus the gate itself.
+    assert.ok(xml.includes('tests="2" failures="2"'));
+  });
+
+  it("ignores tool calls scripted by the suite when grading tool_call_sequence", () => {
+    const t = dummyTrace("c1", "x", 1, 0, []);
+    t.spans.push({
+      span_id: "s",
+      latency_ms: 1,
+      started_at: new Date().toISOString(),
+      kind: "tool_call",
+      tool_name: "calc",
+      arguments: {},
+      output: {},
+      replayed: false,
+      error: null,
+    });
+    const spec = { type: "tool_call_sequence" as const, expected_tools: ["calc"] };
+    assert.equal(gradeTrace(spec, t).passed, false);
+  });
+
+  it("fails the gate on removed cases, empty runs and different suites", () => {
+    const run = (ids: string[], passed = true, suite = "s"): RunReport => ({
+      run_id: `run-${ids.length}`,
+      suite_name: suite,
+      model: "m",
+      mode: "replay",
+      created_at: "2026-01-01T00:00:00.000Z",
+      results: ids.map((id) => ({
+        case_id: id,
+        trial_index: 0,
+        passed,
+        score: passed ? 1 : 0,
+        grader_outcomes: [],
+        trace: dummyTrace(id, "out", 1, 0, []),
+      })),
+    });
+    const only = (b: RunReport, c: RunReport, pattern: RegExp) => {
+      const rep = compareRuns(b, c);
+      assert.equal(rep.passed, false);
+      assert.ok(rep.violations.some((v) => pattern.test(v)), rep.violations.join());
+    };
+    only(run(["a", "b"]), run(["a"]), /1 baseline case\(s\) missing from candidate: b#t0/);
+    only(run([]), run(["a"]), /baseline run has no results/);
+    only(run([], true), run([]), /candidate run has no results/);
+    only(run(["a"]), run(["a"], true, "other"), /different suites/);
+
+    const allow = { ...defaultGatePolicy(), allow_removed_cases: true };
+    assert.equal(compareRuns(run(["a", "b"]), run(["a"]), allow).passed, true);
+    assert.equal(compareRuns(run(["a"]), run(["a", "b"])).passed, true);
+  });
+
+  it("uses significance for the pass rate drop only when asked", () => {
+    const run = (failures: number, total: number): RunReport => ({
+      run_id: "r",
+      suite_name: "s",
+      model: "m",
+      mode: "replay",
+      created_at: "2026-01-01T00:00:00.000Z",
+      results: Array.from({ length: total }, (_, i) => ({
+        case_id: `c${i}`,
+        trial_index: 0,
+        passed: i >= failures,
+        score: i >= failures ? 1 : 0,
+        grader_outcomes: [],
+        trace: dummyTrace(`c${i}`, "out", 10, 0, []),
+      })),
+    });
+    const base = { ...defaultGatePolicy(), max_regressed_cases: 100 };
+    const strict = { ...base, pass_rate_alpha: 0.05 };
+    // One of ten fails: a 10% drop with p = 0.30.
+    assert.equal(compareRuns(run(0, 10), run(1, 10), base).passed, false);
+    const noise = compareRuns(run(0, 10), run(1, 10), strict);
+    assert.equal(noise.passed, true);
+    assert.match(noise.notes.join(), /dropped 10\.0%.*not significant at 0\.05/);
+    assert.match(renderTerminalTable(noise), /Notes:\n {4}- pass rate dropped/);
+    // The same drop over 100 cases has p = 0.001.
+    const real = compareRuns(run(0, 100), run(10, 100), strict);
+    assert.equal(real.passed, false);
+    assert.match(real.violations.join(), /significant at 0\.05/);
+    // The other limits still apply.
+    const regressed = { ...strict, max_regressed_cases: 0 };
+    assert.equal(compareRuns(run(0, 10), run(1, 10), regressed).passed, false);
+  });
+
+  it("notes a cost or latency limit that a baseline of 0 leaves unchecked", () => {
+    const run = (latency: number, cost: number): RunReport => ({
+      run_id: "r",
+      suite_name: "s",
+      model: "m",
+      mode: "replay",
+      created_at: "2026-01-01T00:00:00.000Z",
+      results: [
+        {
+          case_id: "c",
+          trial_index: 0,
+          passed: true,
+          score: 1,
+          grader_outcomes: [],
+          trace: { ...dummyTrace("c", "out", latency, 0, []), total_cost_usd: cost },
+        },
+      ],
+    });
+    const both = compareRuns(run(0, 0), run(10, 0.5));
+    assert.equal(both.passed, true);
+    assert.deepEqual(both.notes, [
+      "p95 latency limit not checked: the baseline is 0ms, the candidate 10.00ms",
+      "cost limit not checked: the baseline is $0, the candidate $0.500000",
+    ]);
+    assert.match(renderTerminalTable(both), /Notes:\n {4}- p95 latency limit not checked/);
+    assert.deepEqual(compareRuns(run(0, 0), run(0, 0)).notes, []);
+    assert.deepEqual(compareRuns(run(10, 0.5), run(10, 0.5)).notes, []);
+  });
+
+  it("renders JUnit failures exactly when the gate fails", () => {
+    const run = (passed: boolean[], latency = 10): RunReport => ({
+      run_id: "r",
+      suite_name: "s",
+      model: "m",
+      mode: "replay",
+      created_at: "2026-01-01T00:00:00.000Z",
+      results: passed.map((p, i) => ({
+        case_id: `c${i}`,
+        trial_index: 0,
+        passed: p,
+        score: p ? 1 : 0,
+        grader_outcomes: [],
+        trace: dummyTrace(`c${i}`, "out", latency, 0, []),
+      })),
+    });
+    const lenient = {
+      ...defaultGatePolicy(),
+      max_regressed_cases: 1,
+      max_pass_rate_drop: 1,
+      allow_removed_cases: true,
+    };
+    const reports = [
+      compareRuns(run([true, false]), run([true, false])), // known failure, gate passes
+      compareRuns(run([true, true]), run([true, false]), lenient), // tolerated regression
+      compareRuns(run([true, true]), run([true]), lenient), // allowed removal
+      compareRuns(run([true]), run([true], 100)), // latency violation only
+      compareRuns(run([true]), run([false])),
+      compareRuns(run([true, true]), run([true])),
+    ];
+    assert.deepEqual(
+      reports.map((rep) => rep.passed),
+      [true, true, true, false, false, false],
+    );
+    for (const rep of reports) {
+      const xml = renderJunitXml(rep);
+      const count = Number(/failures="(\d+)"/.exec(xml)?.[1]);
+      assert.equal(count === 0, rep.passed, xml);
+      assert.equal((xml.match(/<failure /g) ?? []).length, count);
+      assert.equal((xml.match(/<testcase /g) ?? []).length, rep.diffs.length + 1);
+    }
+    assert.ok(renderJunitXml(reports[3]!).includes("p95 latency increased"));
   });
 });

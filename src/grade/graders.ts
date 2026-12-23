@@ -1,4 +1,4 @@
-import { type GraderOutcome, type Trace, traceToolNames } from "../trace/index.js";
+import { type GraderOutcome, type Trace, traceModelToolNames } from "../trace/index.js";
 
 export type GraderSpec =
   | { type: "exact_match"; expected: string; ignore_case?: boolean; trim?: boolean }
@@ -49,6 +49,11 @@ export function parseGraderSpec(value: unknown): GraderSpec | null {
       };
     case "regex_match":
       if (typeof obj.pattern !== "string") {
+        return null;
+      }
+      try {
+        new RegExp(obj.pattern);
+      } catch {
         return null;
       }
       return { type: "regex_match", pattern: obj.pattern };
@@ -207,7 +212,7 @@ export function gradeTrace(spec: GraderSpec, trace: Trace): GraderOutcome {
       };
     }
     case "tool_call_sequence": {
-      const actual = traceToolNames(trace);
+      const actual = traceModelToolNames(trace);
       const strictOrder = spec.strict_order ?? true;
       const passed = strictOrder
         ? actual.length === spec.expected_tools.length &&

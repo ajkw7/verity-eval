@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 
+import { parseRequestUrl } from "../http.js";
 import { compareRuns, defaultGatePolicy } from "../grade/index.js";
 import {
   runPassedCases,
@@ -32,9 +33,13 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 export function createUiServer(state: UiState): http.Server {
   const indexHtml = loadIndexHtml();
 
-  return http.createServer((req, res) => {
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const method = req.method ?? "GET";
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const reqUrl = parseRequestUrl(req.url);
+    if (!reqUrl) {
+      sendJson(res, 400, { error: "invalid request URL" });
+      return;
+    }
     const pathname = reqUrl.pathname;
 
     if (method !== "GET") {
@@ -83,7 +88,7 @@ export function createUiServer(state: UiState): http.Server {
         return;
       }
       try {
-        const run = state.store.loadRun(id);
+        const run = state.store.loadRunById(id);
         sendJson(res, 200, run);
       } catch (err) {
         sendJson(res, 404, { error: err instanceof Error ? err.message : String(err) });
@@ -101,7 +106,7 @@ export function createUiServer(state: UiState): http.Server {
 
       let baseline;
       try {
-        baseline = state.store.loadRun(baselineId);
+        baseline = state.store.loadRunById(baselineId);
       } catch (err) {
         sendJson(res, 404, {
           error: `baseline: ${err instanceof Error ? err.message : String(err)}`,
@@ -111,7 +116,7 @@ export function createUiServer(state: UiState): http.Server {
 
       let candidate;
       try {
-        candidate = state.store.loadRun(candidateId);
+        candidate = state.store.loadRunById(candidateId);
       } catch (err) {
         sendJson(res, 404, {
           error: `candidate: ${err instanceof Error ? err.message : String(err)}`,
@@ -125,5 +130,18 @@ export function createUiServer(state: UiState): http.Server {
     }
 
     sendJson(res, 404, { error: "not found" });
+  };
+
+  return http.createServer((req, res) => {
+    try {
+      handle(req, res);
+    } catch (err) {
+      // A bad request must never take the server down.
+      if (res.headersSent) {
+        res.destroy();
+      } else {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
   });
 }

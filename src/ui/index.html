@@ -207,7 +207,7 @@
         const isTool = s.kind === 'tool_call';
         const pill = s.replayed ? '<span class="pill">REPLAYED</span>' : '<span class="pill">LIVE</span>';
         const label = isTool ? `Tool: ${esc(s.tool_name)}` : `LLM: ${esc(s.model)} (${s.usage?.prompt_tokens||0}+${s.usage?.completion_tokens||0} tok)`;
-        const detail = isTool ? esc(JSON.stringify(s.output)) : esc((s.response_text||'').slice(0, 180));
+        const detail = isTool ? esc(s.error || JSON.stringify(s.output)) : esc((s.response_text||'').slice(0, 180));
         return `<div class="span ${isTool ? 'tool' : ''}"><strong>${label}</strong>${pill} &middot; ${(s.latency_ms||0).toFixed(2)}ms<div style="color:var(--muted);margin-top:3px">${detail}</div></div>`;
       }).join('');
       const graders = (d.candidate_result?.grader_outcomes || []).map(g =>

@@ -1,0 +1,172 @@
+{
+  "run_id": "ferrite",
+  "suite_name": "ferrite-smoke-suite",
+  "model": "ferrite-synthetic-tiny",
+  "mode": "record",
+  "created_at": "2026-12-25T07:33:15.020Z",
+  "results": [
+    {
+      "case_id": "basic_completion",
+      "trial_index": 0,
+      "passed": true,
+      "score": 1,
+      "grader_outcomes": [
+        {
+          "name": "non_empty",
+          "passed": true,
+          "score": 1,
+          "reason": "output is non-empty"
+        },
+        {
+          "name": "latency_budget",
+          "passed": true,
+          "score": 1,
+          "reason": "latency 90.27ms (budget 5000.00ms)"
+        }
+      ],
+      "trace": {
+        "trace_id": "tr-5633dea55c0f4434ab93e1e479919725",
+        "case_id": "basic_completion",
+        "trial_index": 0,
+        "final_output": "System status is nominal; kv_lookup reported slo.ttft_ms and calculator returned 42.",
+        "total_latency_ms": 90.27279999999996,
+        "total_cost_usd": 0,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 12,
+          "cached_prompt_tokens": 0
+        },
+        "spans": [
+          {
+            "span_id": "sp-561dd872015b4dfca7c12ecfe86ab212",
+            "latency_ms": 0.039400000000000546,
+            "started_at": "2026-12-25T07:33:14.916Z",
+            "kind": "tool_call",
+            "tool_name": "kv_lookup",
+            "arguments": {
+              "key": "slo.ttft_ms"
+            },
+            "output": {
+              "key": "slo.ttft_ms",
+              "value": "50"
+            },
+            "replayed": false,
+            "error": null
+          },
+          {
+            "span_id": "sp-67c6d3cb76b744628dd2c66f73e69545",
+            "latency_ms": 0.053999999999973625,
+            "started_at": "2026-12-25T07:33:14.916Z",
+            "kind": "tool_call",
+            "tool_name": "calculator",
+            "arguments": {
+              "op": "mul",
+              "a": 6,
+              "b": 7
+            },
+            "output": {
+              "result": 42
+            },
+            "replayed": false,
+            "error": null
+          },
+          {
+            "span_id": "sp-89564df0794a40a4b91997956ae0412e",
+            "latency_ms": 90.17939999999999,
+            "started_at": "2026-12-25T07:33:15.007Z",
+            "kind": "llm_call",
+            "model": "ferrite-synthetic-tiny",
+            "messages": [
+              {
+                "role": "system",
+                "content": "You are a concise systems assistant."
+              },
+              {
+                "role": "user",
+                "content": "Summarize status."
+              },
+              {
+                "role": "user",
+                "content": "tool kv_lookup returned {\"key\":\"slo.ttft_ms\",\"value\":\"50\"}"
+              },
+              {
+                "role": "user",
+                "content": "tool calculator returned {\"result\":42}"
+              }
+            ],
+            "response_text": "System status is nominal; kv_lookup reported slo.ttft_ms and calculator returned 42.",
+            "tool_calls": [],
+            "usage": {
+              "prompt_tokens": 24,
+              "completion_tokens": 12,
+              "cached_prompt_tokens": 0
+            },
+            "ttft_ms": null,
+            "cost_usd": 0,
+            "replayed": false
+          }
+        ],
+        "created_at": "2026-12-25T07:33:15.007Z"
+      }
+    },
+    {
+      "case_id": "constrained_json",
+      "trial_index": 0,
+      "passed": true,
+      "score": 1,
+      "grader_outcomes": [
+        {
+          "name": "json_valid",
+          "passed": true,
+          "score": 1,
+          "reason": "valid JSON with all required keys"
+        },
+        {
+          "name": "latency_budget",
+          "passed": true,
+          "score": 1,
+          "reason": "latency 6.38ms (budget 5000.00ms)"
+        }
+      ],
+      "trace": {
+        "trace_id": "tr-9e3d351b80274d95b384e487fadc6397",
+        "case_id": "constrained_json",
+        "trial_index": 0,
+        "final_output": "{\"status\":\"ok\"}",
+        "total_latency_ms": 6.378000000000043,
+        "total_cost_usd": 0,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 12,
+          "cached_prompt_tokens": 0
+        },
+        "spans": [
+          {
+            "span_id": "sp-f3b9b4d2fb684b7bbdd3e7e670794237",
+            "latency_ms": 6.378000000000043,
+            "started_at": "2026-12-25T07:33:15.019Z",
+            "kind": "llm_call",
+            "model": "ferrite-synthetic-tiny",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Return status object."
+              }
+            ],
+            "response_text": "{\"status\":\"ok\"}",
+            "tool_calls": [],
+            "usage": {
+              "prompt_tokens": 24,
+              "completion_tokens": 12,
+              "cached_prompt_tokens": 0
+            },
+            "ttft_ms": null,
+            "cost_usd": 0,
+            "replayed": false
+          }
+        ],
+        "created_at": "2026-12-25T07:33:15.019Z"
+      }
+    }
+  ]
+}

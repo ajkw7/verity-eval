@@ -16,6 +16,14 @@ export interface GatePolicy {
   max_p95_latency_increase_pct: number;
   max_cost_increase_pct: number;
   max_regressed_cases: number;
+  /** Accept baseline cases (or trials) that the candidate did not run. Default: false. */
+  allow_removed_cases?: boolean;
+  /**
+   * Fail on a pass rate drop only if it is also statistically significant, that is if the
+   * two-proportion z-test gives p < alpha. Unset: any drop over the limit fails. The other
+   * limits, including `max_regressed_cases`, are not affected.
+   */
+  pass_rate_alpha?: number;
 }
 
 export function defaultGatePolicy(): GatePolicy {
@@ -25,6 +33,7 @@ export function defaultGatePolicy(): GatePolicy {
     max_p95_latency_increase_pct: 25.0,
     max_cost_increase_pct: 25.0,
     max_regressed_cases: 0,
+    allow_removed_cases: false,
   };
 }
 
@@ -65,6 +74,8 @@ export interface GateReport {
   candidate_run_id: string;
   passed: boolean;
   violations: string[];
+  /** Findings that did not fail the gate. */
+  notes: string[];
   baseline_pass_rate: number;
   candidate_pass_rate: number;
   pass_rate_delta: number;
@@ -182,16 +193,44 @@ export function compareRuns(
   const bCost = runTotalCostUsd(baseline);
   const cCost = runTotalCostUsd(candidate);
 
+  const passRateP = twoProportionZTest(bPass, bN, cPass, cN);
+
   const violations: string[] = [];
+  const notes: string[] = [];
+  if (baseline.suite_name !== candidate.suite_name) {
+    violations.push(
+      `runs are from different suites: baseline '${baseline.suite_name}', candidate '${candidate.suite_name}'`,
+    );
+  }
+  if (bN === 0) {
+    violations.push("baseline run has no results");
+  }
+  if (cN === 0) {
+    violations.push("candidate run has no results");
+  }
+  const removed = diffs.filter((d) => d.status === "removed");
+  if (removed.length > 0 && !policy.allow_removed_cases) {
+    const names = removed.slice(0, 5).map((d) => `${d.case_id}#t${d.trial_index}`);
+    const more = removed.length > 5 ? ", ..." : "";
+    violations.push(
+      `${removed.length} baseline case(s) missing from candidate: ${names.join(", ")}${more}`,
+    );
+  }
   if (cRate < policy.min_pass_rate) {
     violations.push(
       `candidate pass rate ${(cRate * 100.0).toFixed(1)}% below minimum ${(policy.min_pass_rate * 100.0).toFixed(1)}%`,
     );
   }
   if (bRate - cRate > policy.max_pass_rate_drop + 1e-9) {
-    violations.push(
-      `pass rate dropped ${((bRate - cRate) * 100.0).toFixed(1)}% (max allowed ${(policy.max_pass_rate_drop * 100.0).toFixed(1)}%)`,
-    );
+    const drop = `pass rate dropped ${((bRate - cRate) * 100.0).toFixed(1)}% (max allowed ${(policy.max_pass_rate_drop * 100.0).toFixed(1)}%)`;
+    const alpha = policy.pass_rate_alpha;
+    if (alpha === undefined) {
+      violations.push(drop);
+    } else if (passRateP < alpha) {
+      violations.push(`${drop}, significant at ${alpha} (p=${passRateP.toFixed(4)})`);
+    } else {
+      notes.push(`${drop}, not significant at ${alpha} (p=${passRateP.toFixed(4)})`);
+    }
   }
   if (regressedCount > policy.max_regressed_cases) {
     violations.push(
@@ -205,6 +244,11 @@ export function compareRuns(
         `p95 latency increased by ${pct.toFixed(1)}% (${bP95.toFixed(2)}ms -> ${cP95.toFixed(2)}ms, max ${policy.max_p95_latency_increase_pct.toFixed(1)}%)`,
       );
     }
+  } else if (cP95 > 0.0) {
+    // No percentage can be given. It is no failure, as the baseline may have had only errors.
+    notes.push(
+      `p95 latency limit not checked: the baseline is 0ms, the candidate ${cP95.toFixed(2)}ms`,
+    );
   }
   if (bCost > 0.0) {
     const pct = ((cCost - bCost) / bCost) * 100.0;
@@ -213,6 +257,8 @@ export function compareRuns(
         `total cost increased by ${pct.toFixed(1)}% ($${bCost.toFixed(6)} -> $${cCost.toFixed(6)}, max ${policy.max_cost_increase_pct.toFixed(1)}%)`,
       );
     }
+  } else if (cCost > 0.0) {
+    notes.push(`cost limit not checked: the baseline is $0, the candidate $${cCost.toFixed(6)}`);
   }
 
   return {
@@ -220,12 +266,13 @@ export function compareRuns(
     candidate_run_id: candidate.run_id,
     passed: violations.length === 0,
     violations,
+    notes,
     baseline_pass_rate: bRate,
     candidate_pass_rate: cRate,
     pass_rate_delta: passRateDelta,
     baseline_wilson_95: wilsonInterval(bPass, bN, 1.96),
     candidate_wilson_95: wilsonInterval(cPass, cN, 1.96),
-    pass_rate_p_value: twoProportionZTest(bPass, bN, cPass, cN),
+    pass_rate_p_value: passRateP,
     baseline_p95_latency_ms: bP95,
     candidate_p95_latency_ms: cP95,
     latency_p_value: welchTTest(bLats, cLats),
@@ -305,6 +352,12 @@ export function renderTerminalTable(report: GateReport): string {
       lines.push(`    - ${v}`);
     }
   }
+  if (report.notes.length > 0) {
+    lines.push("  Notes:");
+    for (const n of report.notes) {
+      lines.push(`    - ${n}`);
+    }
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -316,29 +369,64 @@ function xmlEscape(s: string): string {
     .replaceAll('"', "&quot;");
 }
 
+/**
+ * Render the gate as JUnit XML. The suite has failures exactly when the gate fails: the `gate`
+ * test case carries the violations, and regressed cases are marked only if the gate failed.
+ * Other case differences are reported as output, and cases the candidate did not run as skipped.
+ */
 export function renderJunitXml(report: GateReport): string {
-  const failures = report.diffs.filter(
-    (d) => d.status === "regressed" || d.status === "unchanged_fail",
-  ).length;
-  const lines: string[] = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    `<testsuite name="verity-gate" tests="${report.diffs.length}" failures="${failures}">`,
-  ];
+  const attrClass = xmlEscape(report.candidate_run_id);
+  const cases: string[] = [];
+  let failures = 0;
+  let skipped = 0;
+
+  if (report.passed) {
+    cases.push(`  <testcase classname="${attrClass}" name="gate" />`);
+  } else {
+    failures += 1;
+    const body = xmlEscape(report.violations.join("\n"));
+    cases.push(
+      `  <testcase classname="${attrClass}" name="gate">`,
+      `    <failure message="${report.violations.length} gate violation(s)">${body}</failure>`,
+      "  </testcase>",
+    );
+  }
+
   for (const d of report.diffs) {
-    const attrClass = xmlEscape(report.candidate_run_id);
-    const attrName = xmlEscape(d.case_id);
-    const open = `  <testcase classname="${attrClass}" name="${attrName}#t${d.trial_index}"`;
-    if (d.status === "regressed" || d.status === "unchanged_fail") {
-      lines.push(`${open}>`);
-      const body = xmlEscape(
-        `baseline=${JSON.stringify(d.baseline_output)} candidate=${JSON.stringify(d.candidate_output)}`,
+    const open = `  <testcase classname="${attrClass}" name="${xmlEscape(d.case_id)}#t${d.trial_index}"`;
+    const body = xmlEscape(
+      `baseline=${JSON.stringify(d.baseline_output)} candidate=${JSON.stringify(d.candidate_output)}`,
+    );
+    if (d.status === "regressed" && !report.passed) {
+      failures += 1;
+      cases.push(
+        `${open}>`,
+        `    <failure message="status=regressed">${body}</failure>`,
+        "  </testcase>",
       );
-      lines.push(`    <failure message="status=${xmlEscape(d.status)}">${body}</failure>`);
-      lines.push("  </testcase>");
+    } else if (d.status === "regressed" || d.status === "unchanged_fail") {
+      cases.push(
+        `${open}>`,
+        `    <system-out>status=${d.status} ${body}</system-out>`,
+        "  </testcase>",
+      );
+    } else if (d.status === "removed") {
+      skipped += 1;
+      cases.push(
+        `${open}>`,
+        '    <skipped message="not run by the candidate" />',
+        "  </testcase>",
+      );
     } else {
-      lines.push(`${open} />`);
+      cases.push(`${open} />`);
     }
   }
-  lines.push("</testsuite>");
+
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<testsuite name="verity-gate" tests="${report.diffs.length + 1}" failures="${failures}" skipped="${skipped}">`,
+    ...cases,
+    "</testsuite>",
+  ];
   return `${lines.join("\n")}\n`;
 }

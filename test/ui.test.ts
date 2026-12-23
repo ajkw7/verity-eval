@@ -13,6 +13,18 @@ function closeServer(server: http.Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
+/** Send a raw request target, which `fetch` would normalise, and return the status code. */
+function rawStatus(port: number, target: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: target }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 function makeRun(runId: string, passed: boolean, output: string, createdAt: string): RunReport {
   return {
     run_id: runId,
@@ -90,6 +102,42 @@ describe("verity ui server", () => {
       const diff = (await diffRes.json()) as { passed: boolean; regressed_count: number };
       assert.equal(diff.passed, false);
       assert.equal(diff.regressed_count, 1);
+    } finally {
+      await closeServer(server);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("serves runs by id only and survives malformed requests", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verity-ui-test-"));
+    const store = new VerityStore(path.join(tmp, "store"));
+    store.saveRun(makeRun("base", true, "hello", "2026-01-01T00:00:00.000Z"));
+    // A valid report outside the store, and a JSON file inside it that is not a report.
+    const outside = path.join(tmp, "outside.json");
+    fs.copyFileSync(path.join(store.runsDir(), "base.json"), outside);
+    fs.writeFileSync(path.join(store.runsDir(), "junk.json"), '{"run_id":"junk","results":[{}]}');
+
+    const server = createUiServer({ store });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const status = async (id: string) => {
+        const enc = encodeURIComponent(id);
+        const one = await rawStatus(port, `/api/runs/${enc}`);
+        const diff = await rawStatus(port, `/api/diff?baseline=base&candidate=${enc}`);
+        assert.equal(one, diff);
+        return one;
+      };
+      assert.equal(await status("base"), 200);
+      for (const id of [outside, "../../outside", "..\\..\\outside", "junk", ".", "base:x"]) {
+        assert.equal(await status(id), 404, id);
+      }
+      assert.equal(await rawStatus(port, "//"), 404);
+      assert.equal(await rawStatus(port, "http://["), 400);
+      assert.equal(await rawStatus(port, "/api/runs"), 200);
+      // The command line may still use paths, but only to run reports.
+      assert.equal(store.loadRun(outside).run_id, "base");
+      assert.throws(() => store.loadRun("junk"), /not a verity run report/);
     } finally {
       await closeServer(server);
       fs.rmSync(tmp, { recursive: true, force: true });

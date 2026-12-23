@@ -1,0 +1,164 @@
+{
+  "name": "ferrite-smoke-suite",
+  "entries": {
+    "233fc2effa29cb71fd19a74510aa88dc3bd849536bacfca65d5ddb0c53bed58f": [
+      {
+        "key": "233fc2effa29cb71fd19a74510aa88dc3bd849536bacfca65d5ddb0c53bed58f",
+        "namespace": "llm",
+        "request": {
+          "model": "ferrite-synthetic-tiny",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a concise systems assistant."
+            },
+            {
+              "role": "user",
+              "content": "Summarize status."
+            },
+            {
+              "role": "user",
+              "content": "tool kv_lookup returned {\"key\":\"slo.ttft_ms\",\"value\":\"50\"}"
+            },
+            {
+              "role": "user",
+              "content": "tool calculator returned {\"result\":42}"
+            }
+          ],
+          "max_tokens": 8,
+          "temperature": 0,
+          "stream": false
+        },
+        "response": {
+          "id": "chatcmpl-basic",
+          "object": "chat.completion",
+          "created": 1766647800,
+          "model": "ferrite-synthetic-tiny",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "System status is nominal; kv_lookup reported slo.ttft_ms and calculator returned 42."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 24,
+            "completion_tokens": 12,
+            "total_tokens": 36
+          }
+        },
+        "latency_ms": 90.17939999999999,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 12,
+          "cached_prompt_tokens": 0
+        }
+      }
+    ],
+    "2f03dc1faa53551667626bb9da57c8ae8ce4897f794e0b833e88c393f74373eb": [
+      {
+        "key": "2f03dc1faa53551667626bb9da57c8ae8ce4897f794e0b833e88c393f74373eb",
+        "namespace": "llm",
+        "request": {
+          "model": "ferrite-synthetic-tiny",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Return status object."
+            }
+          ],
+          "max_tokens": 32,
+          "temperature": 0,
+          "stream": false,
+          "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "response": {
+          "id": "chatcmpl-json",
+          "object": "chat.completion",
+          "created": 1766647800,
+          "model": "ferrite-synthetic-tiny",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "{\"status\":\"ok\"}"
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 24,
+            "completion_tokens": 12,
+            "total_tokens": 36
+          }
+        },
+        "latency_ms": 6.378000000000043,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 12,
+          "cached_prompt_tokens": 0
+        }
+      }
+    ],
+    "526175a1ca006f3fd973b241f993d761403494564b0bb8d42358bba6887123d1": [
+      {
+        "key": "526175a1ca006f3fd973b241f993d761403494564b0bb8d42358bba6887123d1",
+        "namespace": "tool",
+        "request": {
+          "tool": "kv_lookup",
+          "arguments": {
+            "key": "slo.ttft_ms"
+          }
+        },
+        "response": {
+          "key": "slo.ttft_ms",
+          "value": "50"
+        },
+        "latency_ms": 0.039400000000000546,
+        "usage": null
+      }
+    ],
+    "e44ec01be5b44ec1c4b57fd8d730b5928aebc49a3006cefe85671d32bf41a052": [
+      {
+        "key": "e44ec01be5b44ec1c4b57fd8d730b5928aebc49a3006cefe85671d32bf41a052",
+        "namespace": "tool",
+        "request": {
+          "tool": "calculator",
+          "arguments": {
+            "op": "mul",
+            "a": 6,
+            "b": 7
+          }
+        },
+        "response": {
+          "result": 42
+        },
+        "latency_ms": 0.053999999999973625,
+        "usage": null
+      }
+    ]
+  }
+}
