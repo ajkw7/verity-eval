@@ -10,9 +10,12 @@ import {
   Cassette,
   defaultTokenUsage,
   estimateCostUsd,
+  parsePriceTable,
   pricingForModel,
+  resolvePricing,
   StoreError,
   totalTokens,
+  validateRunId,
   VerityStore,
   type RunReport,
   type Trace,
@@ -65,6 +68,62 @@ describe("verity-trace", () => {
     assert.equal(totalTokens(usage), 2_000_000);
     const cost = estimateCostUsd(pricingForModel("gpt-4o"), usage);
     assert.ok(Math.abs(cost - (2.5 + 5.0)) < 1e-9);
+  });
+
+  it("uses custom prices first and tells unknown models apart", () => {
+    const table = parsePriceTable({
+      "My-Model": { input_per_million_usd: 1, output_per_million_usd: 4 },
+      "gpt-4o": {
+        input_per_million_usd: 5,
+        output_per_million_usd: 6,
+        cached_input_per_million_usd: 2,
+      },
+    });
+    const usage = { prompt_tokens: 2e6, completion_tokens: 1e6, cached_prompt_tokens: 1e6 };
+    const cost = (model: string, custom?: typeof table) =>
+      estimateCostUsd(resolvePricing(model, custom).pricing, usage);
+    assert.equal(cost("my-model", table), 1 + 1 + 4);
+    assert.equal(cost("gpt-4o", table), 5 + 2 + 6);
+    assert.equal(cost("gpt-4o"), 2.5 + 1.25 + 10);
+    assert.equal(resolvePricing("my-model", table).known, true);
+    assert.equal(resolvePricing("gpt-4o-mini", table).known, true);
+    // Only whole names match, and unknown models keep the default rates.
+    const unknown = resolvePricing("my-model-2", table);
+    assert.equal(unknown.known, false);
+    assert.deepEqual(unknown.pricing, pricingForModel("gpt-4o-mini"));
+
+    for (const bad of [
+      [],
+      { m: 1 },
+      { m: { input_per_million_usd: 1 } },
+      { m: { input_per_million_usd: -1, output_per_million_usd: 1 } },
+      { m: { input_per_million_usd: "1", output_per_million_usd: 1 } },
+      { m: { input_per_million_usd: 1, output_per_million_usd: 1, cached: 1 } },
+    ]) {
+      assert.throws(() => parsePriceTable(bad), /invalid price file/, JSON.stringify(bad));
+    }
+  });
+
+  it("accepts only run ids that are plain file names on every platform", () => {
+    for (const id of ["baseline", "pr-12_v1.2", "2026-01-01 run", "console", "com10", "é"]) {
+      validateRunId(id);
+    }
+    const bad = ["", " ", ".", "..", "../x", "..\\x", "/x", "a/b", "C:x", "C:\\x", "x:stream"];
+    bad.push("CON", "nul.txt", "com1", "LPT9.a", "aux ", "a\0b", "a\nb", "a*", "x".repeat(201));
+    const tmp = makeTempDir();
+    try {
+      const store = new VerityStore(path.join(tmp, "store"));
+      for (const id of bad) {
+        assert.throws(
+          () => store.saveRun(makeDummyRun(id, "2026-01-01T00:00:00.000Z")),
+          (err: unknown) => err instanceof StoreError && err.code === "INVALID_RUN_ID",
+          JSON.stringify(id),
+        );
+      }
+      assert.deepEqual(fs.readdirSync(tmp), []);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("round-trips cassettes, runs, and JSONL traces in VerityStore", () => {

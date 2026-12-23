@@ -12,16 +12,26 @@ import {
 } from "./grade/index.js";
 import {
   createProxyServer,
+  DEFAULT_TIMEOUT_MS,
   parseReplayMode,
+  parseToolResults,
   runEvalSuite,
   ToolRegistry,
+  ToolResults,
+  validateSuite,
 } from "./replay/index.js";
 import {
   Cassette,
+  DEFAULT_MODEL,
   type EvalSuite,
+  parsePriceTable,
+  type PriceTable,
+  resolvePricing,
   runPassedCases,
   runPassRate,
   runTotalCases,
+  unknownModelWarning,
+  validateRunId,
   VerityStore,
 } from "./trace/index.js";
 import { createUiServer } from "./ui/index.js";
@@ -51,6 +61,7 @@ Options:
   --listen <addr>    Listen host:port (default: 127.0.0.1:8081)
   --out <path>       Output JSONL trace file (default: .verity/traces.jsonl)
   --store <path>     Verity store directory (default: .verity)
+  --prices <path>    JSON file with model prices in USD per 1M tokens
   -h, --help         Show help
 `;
 
@@ -60,10 +71,22 @@ Options:
   --suite <path>     Path to evaluation suite JSON (required)
   --mode <mode>      record | replay | hybrid (default: record)
   --upstream <url>   Upstream OpenAI-compatible base URL (default: http://127.0.0.1:8080)
-  --cassette <path>  Cassette file path (default: .verity/cassettes/default.json)
-  --run-id <id>      Identifier for this run (required)
+  --cassette <path>  Cassette file path (default: baselines/cassettes/default.json)
+  --run-id <id>      Identifier for this run, used as its file name (required)
   --store <path>     Verity store directory (default: .verity)
+  --force            Overwrite an existing cassette in record mode
+  --api-key-env <name>  Environment variable holding the upstream API key
+  --timeout <ms>     Time limit per upstream request (default: 300000)
+  --retries <n>      Extra attempts after network errors, timeouts, 429 and 5xx (default: 0)
+                     Waits as long as a Retry-After header asks, up to 60 seconds
+  --concurrency <n>  Trials to run at the same time (default: 1)
+  --prices <path>    JSON file with model prices in USD per 1M tokens
+  --tool-results <path>  Recorded results for the tools the model calls in a "tool_loop":
+                     a cassette, a run report or proxy traces (repeatable; not used in replay)
   -h, --help         Show help
+
+Exit codes: 0 when every case ran, 1 when a case could not be completed, 2 on invalid input.
+Failed graders do not change the exit code; use "verity gate" for that.
 `;
 
 const GATE_HELP = `verity gate — Compare baseline vs candidate runs and exit non-zero on regression
@@ -77,6 +100,8 @@ Options:
   --max-p95-latency-pct <num>  Max p95 latency increase % (default: 25.0)
   --max-cost-pct <num>         Max total cost increase % (default: 25.0)
   --max-regressed <num>        Max regressed cases (default: 0)
+  --pass-drop-alpha <num>      Ignore a pass rate drop unless its p-value is below this (default: off)
+  --allow-removed              Accept baseline cases missing from the candidate
   --junit <path>               Write JUnit XML report to path
   -h, --help                   Show help
 `;
@@ -140,6 +165,21 @@ function parseIntFlag(name: string, raw: string | undefined, fallback: number): 
   return n;
 }
 
+/** Outside the gitignored `.verity/`, so that recordings can be committed. */
+const DEFAULT_CASSETTE_PATH = "baselines/cassettes/default.json";
+/** The default in earlier versions. */
+const OLD_DEFAULT_CASSETTE_PATH = ".verity/cassettes/default.json";
+
+function loadPrices(filePath: string | undefined): PriceTable | undefined {
+  return filePath === undefined
+    ? undefined
+    : parsePriceTable(JSON.parse(fs.readFileSync(filePath, "utf8")));
+}
+
+function warn(message: string): void {
+  process.stderr.write(`warning: ${message}\n`);
+}
+
 export async function runCli(argv: string[]): Promise<number> {
   const first = argv[0];
   if (!first || first === "-h" || first === "--help") {
@@ -162,6 +202,7 @@ export async function runCli(argv: string[]): Promise<number> {
             upstream: { type: "string", default: "http://127.0.0.1:8080" },
             listen: { type: "string", default: "127.0.0.1:8081" },
             out: { type: "string", default: ".verity/traces.jsonl" },
+            prices: { type: "string" },
             store: { type: "string", default: ".verity" },
             help: { type: "boolean", short: "h", default: false },
           },
@@ -181,6 +222,8 @@ export async function runCli(argv: string[]): Promise<number> {
           upstreamUrl: upstream,
           tracesPath: out,
           store: new VerityStore(storeDir),
+          prices: loadPrices(values.prices),
+          onWarning: warn,
         });
 
         await new Promise<void>((resolve, reject) => {
@@ -211,8 +254,15 @@ export async function runCli(argv: string[]): Promise<number> {
             suite: { type: "string" },
             mode: { type: "string", default: "record" },
             upstream: { type: "string", default: "http://127.0.0.1:8080" },
-            cassette: { type: "string", default: ".verity/cassettes/default.json" },
+            cassette: { type: "string", default: DEFAULT_CASSETTE_PATH },
             "run-id": { type: "string" },
+            force: { type: "boolean", default: false },
+            "api-key-env": { type: "string" },
+            timeout: { type: "string" },
+            retries: { type: "string" },
+            concurrency: { type: "string" },
+            prices: { type: "string" },
+            "tool-results": { type: "string", multiple: true },
             store: { type: "string", default: ".verity" },
             help: { type: "boolean", short: "h", default: false },
           },
@@ -229,30 +279,99 @@ export async function runCli(argv: string[]): Promise<number> {
         if (!runId) {
           throw new Error("missing required option: --run-id");
         }
+        // Checked before any call, so that a bad id does not cost a finished run.
+        validateRunId(runId);
         const storeDir = values.store ?? ".verity";
-        const cassettePath = values.cassette ?? ".verity/cassettes/default.json";
+        const cassettePath = values.cassette ?? DEFAULT_CASSETTE_PATH;
         const upstream = values.upstream ?? "http://127.0.0.1:8080";
         const replayMode = parseReplayMode(values.mode ?? "record");
+
+        const timeoutMs = parseIntFlag("timeout", values.timeout, DEFAULT_TIMEOUT_MS);
+        // setTimeout, which backs the limit, only takes 32-bit delays.
+        if (timeoutMs < 1 || timeoutMs > 2 ** 31 - 1) {
+          throw new Error(`invalid value for --timeout: ${values.timeout}`);
+        }
+        const retries = parseIntFlag("retries", values.retries, 0);
+        const concurrency = parseIntFlag("concurrency", values.concurrency, 1);
+        if (concurrency < 1) {
+          throw new Error(`invalid value for --concurrency: ${values.concurrency}`);
+        }
+        const prices = loadPrices(values.prices);
+        const toolResults = new ToolResults();
+        const toolResultPaths = values["tool-results"] ?? [];
+        if (replayMode === "replay" && toolResultPaths.length > 0) {
+          warn("--tool-results is not used in replay mode; the results are in the cassette");
+        } else {
+          for (const file of toolResultPaths) {
+            try {
+              parseToolResults(fs.readFileSync(file, "utf8"), toolResults);
+            } catch (err) {
+              throw new Error(
+                `--tool-results ${file}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+        }
+        const apiKeyEnv = values["api-key-env"];
+        let apiKey: string | undefined;
+        if (apiKeyEnv !== undefined && replayMode !== "replay") {
+          apiKey = process.env[apiKeyEnv]?.trim();
+          if (!apiKey) {
+            throw new Error(`--api-key-env: environment variable ${apiKeyEnv} is not set`);
+          }
+        }
 
         const store = new VerityStore(storeDir);
         const rawSuite = fs.readFileSync(values.suite, "utf8");
         const evalSuite = JSON.parse(rawSuite) as EvalSuite;
+        validateSuite(evalSuite);
+        if (replayMode === "record" && !values.force && fs.existsSync(cassettePath)) {
+          throw new Error(
+            `cassette already exists: ${cassettePath} (use --force to record over it, or --mode replay)`,
+          );
+        }
+
+        if (
+          replayMode !== "record" &&
+          cassettePath === DEFAULT_CASSETTE_PATH &&
+          !fs.existsSync(cassettePath) &&
+          fs.existsSync(OLD_DEFAULT_CASSETTE_PATH)
+        ) {
+          throw new Error(
+            `cassette not found: ${cassettePath}. The default used to be ${OLD_DEFAULT_CASSETTE_PATH}, which exists: move it, or pass it with --cassette`,
+          );
+        }
+
+        const model = evalSuite.model ?? DEFAULT_MODEL;
+        if (!resolvePricing(model, prices).known) {
+          warn(unknownModelWarning(model));
+        }
 
         const cas =
           replayMode === "replay" || replayMode === "hybrid"
             ? store.loadCassette(cassettePath)
             : new Cassette(evalSuite.name);
         const registry = new ToolRegistry();
-        const report = await runEvalSuite(evalSuite, replayMode, upstream, runId, cas, registry);
-
-        if (replayMode === "record") {
-          store.saveCassette(cassettePath, cas);
-        }
+        const report = await runEvalSuite(evalSuite, replayMode, upstream, runId, cas, registry, {
+          apiKey,
+          timeoutMs,
+          retries,
+          concurrency,
+          prices,
+          toolResults,
+          // Saved after every trial, so an interrupted recording keeps what it has.
+          onTrialDone:
+            replayMode === "record" ? () => store.saveCassette(cassettePath, cas) : undefined,
+        });
         const savedPath = store.saveRun(report);
         process.stdout.write(
           `verity run complete: run_id=${report.run_id} mode=${report.mode} passed=${runPassedCases(report)}/${runTotalCases(report)} (${(runPassRate(report) * 100.0).toFixed(1)}%) saved=${savedPath}\n`,
         );
-        return 0;
+        const errored = report.results.filter((r) => r.error !== undefined);
+        for (const r of errored) {
+          process.stderr.write(`error: ${r.case_id}#t${r.trial_index}: ${r.error}\n`);
+        }
+        return errored.length > 0 ? 1 : 0;
       }
 
       case "gate": {
@@ -267,6 +386,8 @@ export async function runCli(argv: string[]): Promise<number> {
             "max-p95-latency-pct": { type: "string" },
             "max-cost-pct": { type: "string" },
             "max-regressed": { type: "string" },
+            "pass-drop-alpha": { type: "string" },
+            "allow-removed": { type: "boolean", default: false },
             junit: { type: "string" },
             help: { type: "boolean", short: "h", default: false },
           },
@@ -283,6 +404,14 @@ export async function runCli(argv: string[]): Promise<number> {
           throw new Error("missing required option: --candidate");
         }
 
+        let passRateAlpha: number | undefined;
+        if (values["pass-drop-alpha"] !== undefined) {
+          passRateAlpha = parseNumberFlag("pass-drop-alpha", values["pass-drop-alpha"], 0);
+          if (passRateAlpha <= 0 || passRateAlpha >= 1) {
+            throw new Error("--pass-drop-alpha must be between 0 and 1");
+          }
+        }
+
         const store = new VerityStore(values.store ?? ".verity");
         const bRun = store.loadRun(values.baseline);
         const cRun = store.loadRun(values.candidate);
@@ -296,6 +425,8 @@ export async function runCli(argv: string[]): Promise<number> {
           ),
           max_cost_increase_pct: parseNumberFlag("max-cost-pct", values["max-cost-pct"], 25.0),
           max_regressed_cases: parseIntFlag("max-regressed", values["max-regressed"], 0),
+          allow_removed_cases: values["allow-removed"] ?? false,
+          pass_rate_alpha: passRateAlpha,
         };
         const gateReport = compareRuns(bRun, cRun, policy);
         process.stdout.write(renderTerminalTable(gateReport));
