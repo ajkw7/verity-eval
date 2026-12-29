@@ -151,6 +151,7 @@
       const res = await fetch(`/api/diff?baseline=${encodeURIComponent(b)}&candidate=${encodeURIComponent(c)}`);
       currentReport = await res.json();
       renderSummary();
+      selectCase();
       renderList();
     }
 
@@ -191,10 +192,15 @@
         row.onclick = () => { selectedKey = key; renderList(); renderDetail(d); };
         el.appendChild(row);
       });
-      if (items.length && !selectedKey) {
-        selectedKey = `${items[0].case_id}#${items[0].trial_index}`;
-        renderDetail(items[0]);
-      }
+    }
+
+    /** Shows the selected case of a new report, or its first case if the selected one is not in it. */
+    function selectCase() {
+      const { diffs } = currentReport;
+      const d = diffs.find(x => `${x.case_id}#${x.trial_index}` === selectedKey) ?? filteredDiffs()[0] ?? diffs[0];
+      selectedKey = d ? `${d.case_id}#${d.trial_index}` : null;
+      if (d) renderDetail(d);
+      else document.getElementById('caseDetail').innerHTML = '<span style="color:var(--muted)">This run pair has no cases.</span>';
     }
 
     function renderDetail(d) {

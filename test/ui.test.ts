@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import vm from "node:vm";
 
 import { defaultTokenUsage, type RunReport, VerityStore } from "../src/trace/index.js";
 import { createUiServer } from "../src/ui/index.js";
@@ -102,6 +103,64 @@ describe("verity ui server", () => {
       const diff = (await diffRes.json()) as { passed: boolean; regressed_count: number };
       assert.equal(diff.passed, false);
       assert.equal(diff.regressed_count, 1);
+    } finally {
+      await closeServer(server);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("shows the selected case of the new pair after another comparison", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verity-ui-test-"));
+    const store = new VerityStore(tmp);
+    store.saveRun(makeRun("r1", true, "first", "2026-01-01T00:00:00.000Z"));
+    store.saveRun(makeRun("r2", true, "second", "2026-01-02T00:00:00.000Z"));
+    store.saveRun(makeRun("r3", false, "third", "2026-01-03T00:00:00.000Z"));
+    store.saveRun({ ...makeRun("r4", true, "", "2026-01-04T00:00:00.000Z"), results: [] });
+
+    const server = createUiServer({ store });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      const script = /<script>([\s\S]*)<\/script>/.exec(page)![1]!;
+      // Just enough of a page for the script to run.
+      const makeElement = () => ({
+        value: "",
+        innerHTML: "",
+        style: {},
+        add: () => {},
+        appendChild: () => {},
+        onclick: async () => {},
+      });
+      const elements = new Map<string, ReturnType<typeof makeElement>>();
+      const byId = (id: string) => {
+        const element = elements.get(id) ?? makeElement();
+        elements.set(id, element);
+        return element;
+      };
+      vm.runInNewContext(script, {
+        document: {
+          getElementById: byId,
+          createElement: makeElement,
+          querySelectorAll: () => [],
+        },
+        Option: class {},
+        encodeURIComponent,
+        // The run list stays empty, so that the script compares only when asked to.
+        fetch: async (url: string) =>
+          url === "/api/runs" ? { json: async () => [] } : fetch(`http://127.0.0.1:${port}${url}`),
+      });
+      const compare = async (baseline: string, candidate: string) => {
+        byId("baseSel").value = baseline;
+        byId("candSel").value = candidate;
+        await byId("compareBtn").onclick();
+        return byId("caseDetail").innerHTML;
+      };
+      assert.match(await compare("r1", "r2"), /second/);
+      const next = await compare("r1", "r3");
+      assert.match(next, /third/);
+      assert.doesNotMatch(next, /second/);
+      assert.match(await compare("r4", "r4"), /no cases/);
     } finally {
       await closeServer(server);
       fs.rmSync(tmp, { recursive: true, force: true });

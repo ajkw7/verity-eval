@@ -5,6 +5,7 @@ export {
   extractChatContent,
   extractTokenUsage,
   extractToolCalls,
+  MIN_SECRET_LENGTH,
   parseReplayMode,
   parseRetryAfter,
   ReplayError,

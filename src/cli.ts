@@ -13,6 +13,7 @@ import {
 import {
   createProxyServer,
   DEFAULT_TIMEOUT_MS,
+  MIN_SECRET_LENGTH,
   parseReplayMode,
   parseToolResults,
   runEvalSuite,
@@ -318,6 +319,11 @@ export async function runCli(argv: string[]): Promise<number> {
           apiKey = process.env[apiKeyEnv]?.trim();
           if (!apiKey) {
             throw new Error(`--api-key-env: environment variable ${apiKeyEnv} is not set`);
+          }
+          if (apiKey.length < MIN_SECRET_LENGTH) {
+            warn(
+              `the API key in ${apiKeyEnv} is shorter than ${MIN_SECRET_LENGTH} characters and is not redacted from recordings and reports`,
+            );
           }
         }
 

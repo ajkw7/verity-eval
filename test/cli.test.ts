@@ -248,6 +248,11 @@ describe("verity CLI", () => {
       const recorded = fs.readFileSync(cassette, "utf8");
       assert.ok(!recorded.includes("sk-cli-secret"));
 
+      assert.doesNotMatch(rec.stderr, /not redacted/);
+      const placeholder = await run(["--mode", "hybrid", ...withKey], { VERITY_TEST_KEY: "none" });
+      assert.equal(placeholder.code, 0, placeholder.stderr);
+      assert.match(placeholder.stderr, /VERITY_TEST_KEY is shorter than 8 characters/);
+
       const again = await run([]);
       assert.equal(again.code, 2);
       assert.match(again.stderr, /--force/);

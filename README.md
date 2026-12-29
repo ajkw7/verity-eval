@@ -61,6 +61,7 @@ A `tool_choice` that forces a call applies to the first turn only and becomes `a
 - `--run-id` becomes a file name, so it must not contain `/ \ : * ? " < > |` or be a reserved Windows name such as `CON`.
 - `--concurrency <n>` runs up to `n` trials at the same time (default 1). Results and cassettes keep suite order. A replay always runs one at a time, as it waits for nothing. Measured latencies can rise when the upstream is busy, which affects latency graders and the latency gate.
 - `--retries <n>` retries network errors, timeouts, 429 and 5xx. The wait doubles each time, or is as long as a `Retry-After` header asks if that is longer, up to 60 seconds.
+- `--api-key-env <name>` sends that variable's value as the API key and replaces it with `[redacted]` in recordings and reports. Keys under 8 characters, such as `none` for a local server, are not replaced.
 
 ## Prices
 

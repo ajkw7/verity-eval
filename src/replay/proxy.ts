@@ -18,6 +18,7 @@ import {
   type VerityStore,
 } from "../trace/index.js";
 import { extractChatContent, extractTokenUsage, extractToolCalls, redactSecret } from "./replay.js";
+import { readText, requestUpstream, type UpstreamResponse } from "./upstream.js";
 
 export interface ProxyState {
   upstreamUrl: string;
@@ -182,14 +183,6 @@ function makeSimpleId(prefix: string): string {
   return `${prefix}-${randomUUID().replaceAll("-", "")}`;
 }
 
-/** Message of an error with its cause, where `fetch` puts the actual reason. */
-function describe(err: unknown): string {
-  if (!(err instanceof Error)) {
-    return String(err);
-  }
-  return err.cause instanceof Error ? `${err.message} (${err.cause.message})` : err.message;
-}
-
 const EMPTY_REPLY: SseSummary = {
   text: "",
   toolCalls: [],
@@ -241,8 +234,10 @@ export function createProxyServer(state: ProxyState): http.Server {
 
     if (method === "GET" && pathname === "/v1/models") {
       try {
-        const upstreamResp = await fetch(`${baseUpstream}/v1/models`, { headers: authHeaders });
-        const body = await upstreamResp.text();
+        const upstreamResp = await requestUpstream(`${baseUpstream}/v1/models`, {
+          headers: authHeaders,
+        });
+        const body = await readText(upstreamResp);
         res.writeHead(upstreamResp.status, { "content-type": "application/json" });
         res.end(body);
       } catch (err) {
@@ -327,11 +322,11 @@ export function createProxyServer(state: ProxyState): http.Server {
         }
       });
       const failure = (err: unknown): string =>
-        abort.signal.aborted ? "client disconnected" : `upstream request failed: ${describe(err)}`;
+        abort.signal.aborted ? "client disconnected" : `upstream request failed: ${err instanceof Error ? err.message : String(err)}`;
 
-      let upstreamResp: Response;
+      let upstreamResp: UpstreamResponse;
       try {
-        upstreamResp = await fetch(`${baseUpstream}/v1/chat/completions`, {
+        upstreamResp = await requestUpstream(`${baseUpstream}/v1/chat/completions`, {
           method: "POST",
           headers: { "content-type": "application/json", ...authHeaders },
           body: JSON.stringify(parsedReq),
@@ -343,15 +338,15 @@ export function createProxyServer(state: ProxyState): http.Server {
         return;
       }
 
-      const contentType = upstreamResp.headers.get("content-type");
+      const contentType = upstreamResp.headers["content-type"];
       // An error reply to a streaming request is normally plain JSON.
       const isSse = contentType
         ? contentType.toLowerCase().includes("text/event-stream")
         : isStream && upstreamResp.ok;
-      const retryAfter = upstreamResp.headers.get("retry-after");
+      const retryAfter = upstreamResp.headers["retry-after"];
       res.writeHead(upstreamResp.status, {
         "content-type": contentType ?? (isSse ? "text/event-stream" : "application/json"),
-        ...(retryAfter === null ? {} : { "retry-after": retryAfter }),
+        ...(retryAfter === undefined ? {} : { "retry-after": retryAfter }),
       });
       res.flushHeaders();
 
@@ -373,7 +368,7 @@ export function createProxyServer(state: ProxyState): http.Server {
         }
       };
       try {
-        for await (const chunk of upstreamResp.body ?? []) {
+        for await (const chunk of upstreamResp.body) {
           collect(decoder.decode(chunk, { stream: true }));
           if (!res.write(chunk)) {
             await once(res, "drain", { signal: abort.signal });

@@ -32,6 +32,7 @@ import {
   toolRequest,
   ToolResults,
 } from "./tools.js";
+import { readText, requestUpstream, type UpstreamResponse } from "./upstream.js";
 
 export type ReplayMode = "record" | "replay" | "hybrid";
 
@@ -114,9 +115,15 @@ export interface RunOptions {
   onTrialDone?: () => void;
 }
 
-/** Replace every occurrence of `secret` in the strings of a JSON-like value. */
+/** Shorter API keys are placeholders such as `none`, which also occur in normal text. */
+export const MIN_SECRET_LENGTH = 8;
+
+/**
+ * Replace every occurrence of `secret` in the strings of a JSON-like value.
+ * Values shorter than `MIN_SECRET_LENGTH` are not treated as secrets.
+ */
 export function redactSecret<T>(value: T, secret: string | undefined): T {
-  if (!secret) {
+  if (!secret || secret.length < MIN_SECRET_LENGTH) {
     return value;
   }
   const escaped = JSON.stringify(secret).slice(1, -1);
@@ -535,20 +542,21 @@ export class ReplayExecutor {
     const { apiKey, timeoutMs = DEFAULT_TIMEOUT_MS } = this.options;
     const url = `${upstreamUrl.replace(/\/+$/, "")}/v1/chat/completions`;
     const t0 = performance.now();
-    let resp: Response;
+    const signal = AbortSignal.timeout(timeoutMs);
+    let resp: UpstreamResponse;
     let rawText: string;
     try {
-      resp = await fetch(url, {
+      resp = await requestUpstream(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
         },
         body: JSON.stringify(reqBody),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       });
       // Upstreams may echo the key, for example in an authentication error.
-      rawText = redactSecret(await resp.text(), apiKey);
+      rawText = redactSecret(await readText(resp, signal), apiKey);
     } catch (err) {
       const reason =
         err instanceof Error && err.name === "TimeoutError"
@@ -565,7 +573,7 @@ export class ReplayExecutor {
         {
           status: resp.status,
           body: rawText,
-          retryAfterMs: parseRetryAfter(resp.headers.get("retry-after")),
+          retryAfterMs: parseRetryAfter(resp.headers["retry-after"] ?? null),
         },
       );
     }

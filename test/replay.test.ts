@@ -353,6 +353,23 @@ describe("verity-replay", () => {
     }
   });
 
+  it("leaves replies alone when the API key is only a placeholder", async () => {
+    const server = await startServer((_req, _body, res) => {
+      res.end(JSON.stringify({ choices: [{ message: { content: "There are none left" } }] }));
+    });
+    const graders = [{ type: "contains", substring: "none left" }];
+    const suite = { name: "s", cases: [{ id: "a", prompt: "p", graders }] } as EvalSuite;
+    try {
+      const report = await runEvalSuite(suite, "hybrid", server.url, "r", new Cassette(), undefined, {
+        apiKey: "none",
+      });
+      assert.equal(report.results[0]!.trace.final_output, "There are none left");
+      assert.equal(report.results[0]!.passed, true);
+    } finally {
+      await closeServer(server.server);
+    }
+  });
+
   it("runs trials concurrently but keeps results and recordings in order", async () => {
     let active = 0;
     let peak = 0;
